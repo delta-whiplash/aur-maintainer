@@ -1,0 +1,15 @@
+{
+  "packages": [
+    {"name": "bitchord-bin",          "upstream": "TeamBitChord/BitChord-PC",     "field": "pkgver",  "transform": "pad_patch", "tag_field": "_tag"},
+    {"name": "compass-browser-bin",   "upstream": "Compass-Browser/Compass",      "field": "pkgver",  "transform": "strip_v"},
+    {"name": "openwhispr-appimage",   "upstream": "OpenWhispr/openwhispr",        "field": "pkgver",  "transform": "strip_v"},
+    {"name": "pake-chatgpt",          "upstream": "tw93/Pake",                      "field": "_pkgver", "transform": "strip_v"},
+    {"name": "pake-deepseek",         "upstream": "tw93/Pake",                      "field": "_pkgver", "transform": "strip_v"},
+    {"name": "pake-gemini",           "upstream": "tw93/Pake",                      "field": "_pkgver", "transform": "strip_v"},
+    {"name": "pake-grok",             "upstream": "tw93/Pake",                      "field": "_pkgver", "transform": "strip_v"},
+    {"name": "pake-lizhi",            "upstream": "tw93/Pake",                      "field": "_pkgver", "transform": "strip_v"},
+    {"name": "pake-programmusic",     "upstream": "tw93/Pake",                      "field": "_pkgver", "transform": "strip_v"},
+    {"name": "pake-twitter",          "upstream": "tw93/Pake",                      "field": "_pkgver", "transform": "strip_v"},
+    {"name": "zai-chat-desktop",      "upstream": "delta-whiplash/zai-chat-desktop", "field": "pkgver", "transform": "strip_v"}
+  ]
+}

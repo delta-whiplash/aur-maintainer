@@ -1,0 +1,108 @@
+name: Update AUR Packages
+
+# Single scheduled entry point for every AUR package listed in packages.json.
+# The check job is cheap (Ubuntu, no container); Arch containers only spin
+# up for packages that actually have an upstream update.
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+    inputs:
+      only_package:
+        description: 'Limit to one package (optional)'
+        required: false
+        type: string
+
+concurrency:
+  group: aur-maintainer
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      updates: ${{ steps.check.outputs.updates }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compare AUR mirrors against upstream releases
+        id: check
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          ONLY_PACKAGE: ${{ inputs.only_package }}
+        run: python3 scripts/check_updates.py
+
+  update:
+    needs: check
+    if: needs.check.outputs.updates != '[]' && needs.check.outputs.updates != ''
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include: ${{ fromJson(needs.check.outputs.updates) }}
+    concurrency:
+      group: aur-${{ matrix.name }}
+      cancel-in-progress: false
+    steps:
+      - name: Install dependencies
+        run: pacman -Sy --noconfirm git pacman-contrib openssh sudo
+      - name: Setup builder user and AUR SSH
+        run: |
+          useradd -m -s /bin/bash builder
+          echo "builder ALL=(ALL) NOPASSWORD: ALL" >> /etc/sudoers
+          install -dm700 /home/builder/.ssh
+          printf '%s\n' "${{ secrets.AUR_SSH_PRIVATE_KEY }}" > /home/builder/.ssh/aur_key
+          echo "aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN" > /home/builder/.ssh/known_hosts
+          printf "Host aur.archlinux.org\n  IdentityFile /home/builder/.ssh/aur_key\n  User aur\n" > /home/builder/.ssh/config
+          chown -R builder:builder /home/builder/.ssh
+          chmod 600 /home/builder/.ssh/aur_key /home/builder/.ssh/config /home/builder/.ssh/known_hosts
+      - name: Bump, checksums and push to AUR
+        env:
+          PKG: ${{ matrix.name }}
+          FIELD: ${{ matrix.field }}
+          VERSION: ${{ matrix.version }}
+          TAG_FIELD: ${{ matrix.tag_field }}
+          TAG_VALUE: ${{ matrix.tag_value }}
+        run: |
+          sudo -u builder bash -c "export HOME=/home/builder && git clone -q ssh://aur@aur.archlinux.org/${PKG}.git /home/builder/pkg"
+          sed -i "s/^${FIELD}=.*/${FIELD}=${VERSION}/; s/^pkgrel=.*/pkgrel=1/" /home/builder/pkg/PKGBUILD
+          if [ -n "$TAG_FIELD" ]; then
+            sed -i "s/^${TAG_FIELD}=.*/${TAG_FIELD}=${TAG_VALUE}/" /home/builder/pkg/PKGBUILD
+          fi
+          chown builder:builder /home/builder/pkg/PKGBUILD
+          sudo -u builder bash -c 'export HOME=/home/builder && cd /home/builder/pkg && updpkgsums && makepkg --printsrcinfo > .SRCINFO'
+          sudo -u builder bash -c "export HOME=/home/builder && cd /home/builder/pkg && git config user.name 'AUR Update Bot' && git config user.email 'bot@users.noreply.github.com' && git add PKGBUILD .SRCINFO && git commit -qm 'upgpkg: ${PKG} ${VERSION}-1' && git push -q"
+          mkdir -p "/tmp/out/${PKG}"
+          cp /home/builder/pkg/PKGBUILD /home/builder/pkg/.SRCINFO "/tmp/out/${PKG}/"
+          echo "## ${PKG} -> ${VERSION}" >> "$GITHUB_STEP_SUMMARY"
+      - name: Sync mirror back to this repo
+        env:
+          PKG: ${{ matrix.name }}
+          VERSION: ${{ matrix.version }}
+        run: |
+          git clone -q "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" /tmp/gh-src
+          cd /tmp/gh-src
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          for attempt in 1 2 3 4 5; do
+            git pull -q --rebase origin "${{ github.ref_name }}"
+            mkdir -p "packages/${PKG}"
+            cp "/tmp/out/${PKG}/PKGBUILD" "/tmp/out/${PKG}/.SRCINFO" "packages/${PKG}/"
+            if git diff --quiet -- "packages/${PKG}"; then
+              echo "Mirror already up to date"; exit 0
+            fi
+            git add "packages/${PKG}/PKGBUILD" "packages/${PKG}/.SRCINFO"
+            git commit -qm "upgpkg: ${PKG} ${VERSION}-1"
+            if git push -q; then
+              echo "Synced ${PKG}"; exit 0
+            fi
+            echo "Push rejected (attempt ${attempt}), retrying after pull --rebase"
+            sleep $((attempt * 5))
+          done
+          echo "Could not sync ${PKG} after 5 attempts"; exit 1
